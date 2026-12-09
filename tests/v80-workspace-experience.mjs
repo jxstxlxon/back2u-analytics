@@ -419,3 +419,24 @@ for(const w of ['velocity','aero','liminal','cathedral','frost','cosmos','garden
 assert.ok(v860Js.includes("['#heroValue','#v860PulseValue']")&&v860Js.includes('new MutationObserver(paint)'));
 assert.ok(v860Js.includes('event.stopImmediatePropagation()')&&v860Js.includes('themes().use(target);setCompare(false)'));
 assert.ok(!v860Css.includes('filter:blur(')&&!v860Css.includes('backdrop-filter:blur('));
+
+/* Official-source continuity status is private; user must see actual gaps. */
+const continuityUi=readFileSync(new URL('../site/source-continuity-v871.js',import.meta.url),'utf8');
+const continuityStyle=readFileSync(new URL('../site/source-continuity-v871.css',import.meta.url),'utf8');
+new vm.Script(continuityUi,{filename:'source-continuity-v871.js'});
+assert.ok(html.includes('id="sourceContinuityPane"')&&html.includes('id="sourceContinuityRefresh"'));
+assert.ok(html.includes('src="/source-continuity-v871.js?v=1" defer'));
+assert.ok(html.includes('href="/source-continuity-v871.css?v=1"'));
+assert.ok(continuityUi.includes("data?.role!=='admin'")&&continuityUi.includes("'/api/source-continuity'"),
+ 'Admin-only status monitor must not expose D1 readings to guests');
+assert.ok(continuityUi.includes("target.replaceChildren()")&&!continuityUi.includes('target.innerHTML='),
+ 'Backend source status must render as inert text');
+assert.ok(continuityStyle.includes('@media(max-width:760px)'),'Status should fit iPhone');
+const workerCode=readFileSync(new URL('../cloudflare/worker.js',import.meta.url),'utf8');
+assert.ok(workerCode.includes("if(path==='/api/source-continuity')"));
+assert.ok(workerCode.indexOf("if(path==='/api/source-continuity')")>workerCode.indexOf("if(access.role!=='admin')"),
+ 'Continuity status must remain strictly behind owner-only access check');
+for(const source of ['instagramDays','instagramMedia','instagramFollowers','youtubeExtras']){
+ assert.ok(workerCode.includes("sourceFallback('"+source+"'")||
+  workerCode.includes("guard('"+source+"'"),'Missing source-specific official skip guard: '+source);
+}
