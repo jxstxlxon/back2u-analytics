@@ -1,0 +1,17 @@
+/* Private official-source readiness monitor, no extra viewport-wide widgets. */
+#sourceContinuityPane[hidden]{display:none!important}
+#sourceContinuityPane{margin-top:14px}
+#sourceContinuityReport{margin-top:10px}
+#sourceContinuityReport>p{margin:8px 0 12px;color:var(--t-ink-muted);line-height:1.55}
+.source-continuity-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.source-continuity-row{display:flex;flex-direction:column;gap:4px;
+ border:1px solid rgba(var(--t-accent-rgb),.38);border-radius:15px;
+ background:rgba(var(--t-card),.80);padding:11px 12px;min-width:0}
+.source-continuity-row strong{color:var(--t-ink-strong);font-size:12px}
+.source-continuity-row span{color:var(--t-ink-muted);font-size:11px;line-height:1.4}
+.source-continuity-row span[data-ready="yes"]{color:var(--t-accent-readable,var(--t-accent))}
+.source-continuity-row small{color:var(--t-ink-muted);font-size:10px}
+#sourceContinuityRefresh{border:1px solid rgba(var(--t-accent-rgb),.52);border-radius:11px;
+ padding:8px 11px;background:rgba(var(--t-accent-rgb),.17);color:var(--t-ink-strong)}
+#sourceContinuityRefresh:disabled{opacity:.6}
+@media(max-width:760px){.source-continuity-list{grid-template-columns:minmax(0,1fr)}}
