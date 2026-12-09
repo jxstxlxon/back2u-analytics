@@ -60,8 +60,12 @@ assert.equal(warningCount({errors:'invalid'}),0,'Untrusted errors must not infla
 // /api/snapshot fails before returning saved videos and daily metrics.
 assert.ok(worker.includes('async function route(req,env,ctx){'));
 assert.ok(worker.includes("if(path.startsWith('/api/'))return await route(req,env,ctx);"));
-assert.ok(worker.includes('ctx.waitUntil(runInstagramWindsorDailySync'));
-assert.ok(worker.includes('ctx.waitUntil(runYouTubeWindsorExtrasSync'));
+assert.ok(worker.includes("guard('instagramDays',()=>runInstagramWindsorDailySync(env,{get,put}))"),
+ 'Owner-open Instagram recovery must remain scheduled with official-source-first validation');
+assert.ok(worker.includes("guard('youtubeExtras',()=>runYouTubeWindsorExtrasSync(env,{get,put}))"),
+ 'Owner-open YouTube recovery must remain scheduled with official-source-first validation');
+assert.ok(worker.includes('ctx.waitUntil(guard('),
+ 'Official source checks must not delay the owner snapshot HTTP response');
 assert.ok(worker.includes("health.snapshotStored="));
 assert.ok(worker.includes("health.snapshotHasVideoCatalog="));
 assert.ok(worker.includes("health.snapshotHasDailySeries="));
