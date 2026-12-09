@@ -8,108 +8,70 @@
  */
 const B2U_YT_INSIGHTS_URL='https://back2u-cloud.leon-mueller0806.workers.dev/api/direct-video-insights/ingest';
 const B2U_YT_INSIGHTS_CHANNEL='UCBnnaMohI_VfKihekEwaQEw';
+// Requires BACK2U_Direct_Media_Push.gs (or the installed combined official-source addon)
+// for the verified, fresh YouTube_API_All inventory helpers.
+function b2uYtInsightsInventory_(){
+ const tab=SpreadsheetApp.openById(BACK2U_SPREADSHEET_ID).getSheetByName('YouTube_API_All');
+ if(!tab)throw new Error('YouTube_API_All fehlt.');
+ b2uDirectVideoSourceIsFresh_(tab,9);
+ return [...new Set(b2uMediaRows_(tab,['Video ID','Status','Kanal ID'],c=>
+  /^[\w-]{11}$/.test(String(c[0]))&&String(c[1]).toLowerCase()==='public'&&c[2]===B2U_YT_INSIGHTS_CHANNEL?String(c[0]):null))];
+}
 function back2uYouTubeVideoInsightsDirect(){
- if(typeof YouTube==='undefined'||typeof YouTubeAnalytics==='undefined')
-  throw new Error('YouTube Data API v3 und YouTube Analytics API v2 müssen in Services aktiviert sein.');
+ if(typeof YouTube==='undefined'||typeof YouTubeAnalytics==='undefined')throw new Error('YouTube APIs fehlen.');
  const secret=PropertiesService.getScriptProperties().getProperty('BACK2U_CLOUDFLARE_FEED_SECRET');
  if(!secret||secret.length<24)throw new Error('Bestehender sicherer BACK2U Cloudflare Feed-Zugang fehlt.');
  const channels=YouTube.Channels.list('id',{mine:true});
- if(!(channels?.items||[]).some(c=>c.id===B2U_YT_INSIGHTS_CHANNEL))
-  throw new Error('Falscher YouTube-Kanal – keine Statistiken übertragen.');
- const endDay=new Date(Date.now()-2*86400000);
- const day=x=>Utilities.formatDate(x,'UTC','yyyy-MM-dd'),end=day(endDay);
+ if(!(channels?.items||[]).some(c=>c.id===B2U_YT_INSIGHTS_CHANNEL))throw new Error('Falscher YouTube-Kanal.');
+ const ids=b2uYtInsightsInventory_(),batches=[];
+ for(let i=0;i<ids.length;i+=50)batches.push(ids.slice(i,i+50));
+ const endDay=new Date(Date.now()-2*86400000),day=x=>Utilities.formatDate(x,'UTC','yyyy-MM-dd'),end=day(endDay);
  const base=['views','estimatedMinutesWatched','averageViewDuration','averageViewPercentage','shares'];
- const mapping={
-  views:'views',estimatedMinutesWatched:'watchMinutes',
-  averageViewDuration:'averageViewSeconds',
-  averageViewPercentage:'averageViewPercentage',shares:'shares'
- };
+ const mapping={views:'views',estimatedMinutesWatched:'watchMinutes',averageViewDuration:'averageViewSeconds',averageViewPercentage:'averageViewPercentage',shares:'shares'};
  let success=0,issues=[];
  for(const days of [7,28,90]){
-  const start=day(new Date(endDay.getTime()-(days-1)*86400000));
-  const rowsByVideo=new Map();
-  // Google exposes multiple report variants. Automatically try documented
-  // channel==MINE and the minimum valid metric set, without manual diagnosis.
-  // Never interpret a failed/empty query as zero measured views.
-  const strategies=[
-   {ids:'channel==MINE',metrics:base,label:'full/MINE'},
-   {ids:'channel==MINE',metrics:['views'],label:'views/MINE'},
-   {ids:'channel=='+B2U_YT_INSIGHTS_CHANNEL,metrics:['views'],label:'views/channel'}
-  ];
-  const query=(plan,index)=>YouTubeAnalytics.Reports.query({
-   ids:plan.ids,startDate:start,endDate:end,metrics:plan.metrics.join(','),
-   dimensions:'video',sort:'-views',maxResults:200,
-   ...(index>1?{startIndex:index}:{})
-  });
+  const start=day(new Date(endDay.getTime()-(days-1)*86400000)),rowsByVideo=new Map();
+  // Multi-video filters avoid the unpageable, 200-row top-videos report.
+  const query=(plan,batch,metrics)=>YouTubeAnalytics.Reports.query({ids:plan.ids,startDate:start,endDate:end,metrics:(metrics||plan.metrics).join(','),dimensions:'video',filters:'video=='+batch.join(','),maxResults:200});
+  const strategies=[{ids:'channel==MINE',metrics:base,label:'full/MINE'},{ids:'channel==MINE',metrics:['views'],label:'views/MINE'},{ids:'channel=='+B2U_YT_INSIGHTS_CHANNEL,metrics:['views'],label:'views/channel'}];
   let plan=null,first=null;
   try{
-   const rejected=[];
-   for(const candidate of strategies){
-    try{
-     const result=query(candidate,1);
-     if(!Array.isArray(result?.rows)||!result.rows.length)
-      throw new Error('No video rows');
-     plan=candidate;first=result;break;
-    }catch(e){
-     rejected.push(candidate.label+': '+String(e?.message||e).slice(0,70));
-    }
-   }
-   if(!plan)throw new Error('All supported video query alternatives failed: '+rejected.join('; '));
-   Logger.log('BACK2U YouTube '+days+' Tage: API-Variante '+plan.label);
-   for(let index=1;index<=1001;index+=200){
-    const response=index===1?first:query(plan,index);
-    const names=(response?.columnHeaders||[]).slice(1).map(x=>x.name);
-    const sourceNames=names.length?names:plan.metrics;
-    const rows=response?.rows||[];
+   for(const candidate of strategies){try{first=query(candidate,batches[0]);plan=candidate;break;}catch(_){}}
+   if(!plan)throw new Error('Video-filtered analytics query unavailable');
+   Logger.log('BACK2U YouTube '+days+' Tage: '+plan.label+', '+ids.length+' Videos in '+batches.length+' Paketen');
+   for(let bi=0;bi<batches.length;bi++){
+    const response=bi===0?first:query(plan,batches[bi]),allowed=new Set(batches[bi]);
+    const sourceNames=(response?.columnHeaders||[]).slice(1).map(x=>x.name),rows=response?.rows||[];
+    if(rows.length>batches[bi].length)throw new Error('Unexpected analytics row count');
     for(const row of rows){
-     const id=String(row[0]||'');
-     if(!/^[\w-]{11}$/.test(id))continue;
+     const id=String(row[0]||'');if(!allowed.has(id)||rowsByVideo.has(id))throw new Error('Unexpected or duplicate video');
      const value={};
      for(let j=0;j<sourceNames.length;j++){
-      const name=sourceNames[j],key=mapping[name];
-      const numeric=Number(row[j+1]);
+      const key=mapping[sourceNames[j]],numeric=Number(row[j+1]);
       if(!key||row[j+1]==null||!Number.isFinite(numeric)||numeric<0)continue;
-      value[key+days+'d']=
-       ['averageViewSeconds','averageViewPercentage'].includes(key)?
-        Math.round(numeric*100)/100:Math.round(numeric);
+      value[key+days+'d']=['averageViewSeconds','averageViewPercentage'].includes(key)?Math.round(numeric*100)/100:Math.round(numeric);
      }
      if(Object.keys(value).length)rowsByVideo.set(id,{id,metrics:value});
     }
-    if(rows.length<200)break;
-    if(index===1001)throw new Error('Too many video analytics rows');
    }
    if(!rowsByVideo.size)throw new Error('No valid video metrics');
-   // Enrich only those IDs for which the optional engagement report is available.
+   // Optional engaged views use the same complete inventory; never substitute zero.
    try{
-    const more=YouTubeAnalytics.Reports.query({
-     ids:plan.ids,
-     startDate:start,endDate:end,metrics:'engagedViews',
-     dimensions:'video',sort:'-engagedViews',maxResults:200
-    });
-    for(const row of more?.rows||[]){
-     const entry=rowsByVideo.get(String(row[0])),n=Number(row[1]);
-     if(entry&&Number.isSafeInteger(n)&&n>=0)entry.metrics['engagedViews'+days+'d']=n;
+    const engaged=new Map();
+    for(const batch of batches){
+     const allowed=new Set(batch),more=query(plan,batch,['engagedViews']);
+     for(const row of more?.rows||[]){const id=String(row[0]),n=Number(row[1]);if(allowed.has(id)&&row[1]!=null&&Number.isSafeInteger(n)&&n>=0)engaged.set(id,n);}
     }
-   }catch(_){} // Optional engagedViews not supported or missing.
-   const payload={schema:1,platform:'yt',accountId:B2U_YT_INSIGHTS_CHANNEL,
-    snapshotDate:day(new Date()),periodDays:days,periodStart:start,periodEnd:end,
-    videos:[...rowsByVideo.values()]};
-   const response=UrlFetchApp.fetch(B2U_YT_INSIGHTS_URL,{
-    method:'post',contentType:'application/json',
-    headers:{Authorization:'Bearer '+secret},
-    payload:JSON.stringify(payload),muteHttpExceptions:true
-   });
-   if(response.getResponseCode()!==200)
-    throw new Error('Cloudflare '+response.getResponseCode()+': '+response.getContentText().slice(0,170));
-   success++;
-   Logger.log('BACK2U Production YouTube '+days+' Tage · '+payload.videos.length+' Videos: HTTP 200');
-  }catch(e){
-   // Keep all older valid reporting windows in D1; never invent a number.
-   issues.push(days+'d: '+String(e?.message||e).slice(0,150));
-  }
+    for(const [id,n] of engaged){const entry=rowsByVideo.get(id);if(entry)entry.metrics['engagedViews'+days+'d']=n;}
+   }catch(_){Logger.log('YouTube '+days+' Tage: optionale engagedViews nicht verfügbar');}
+   const payload={schema:1,platform:'yt',accountId:B2U_YT_INSIGHTS_CHANNEL,snapshotDate:day(new Date()),periodDays:days,periodStart:start,periodEnd:end,videos:[...rowsByVideo.values()]};
+   const response=UrlFetchApp.fetch(B2U_YT_INSIGHTS_URL,{method:'post',contentType:'application/json',headers:{Authorization:'Bearer '+secret},payload:JSON.stringify(payload),muteHttpExceptions:true});
+   if(response.getResponseCode()!==200)throw new Error('Cloudflare HTTP '+response.getResponseCode());
+   success++;Logger.log('BACK2U Production YouTube '+days+' Tage · '+payload.videos.length+' Videos: HTTP 200');
+  }catch(e){issues.push(days+'d: '+String(e?.message||e).slice(0,150));}
  }
- if(!success)throw new Error('Keine YouTube-Videoanalysen erfolgreich: '+issues.join('; '));
- if(issues.length)Logger.log('Nicht verfügbare YouTube-Metriken: '+issues.join('; '));
+ if(success!==3)throw new Error('YouTube-Videoanalysen nur '+success+'/3 Zeiträumen erfolgreich: '+issues.join('; '));
+ return {windows:success,inventory:ids.length};
 }
 
 function back2uInstallYouTubeVideoInsightsDirect(){
