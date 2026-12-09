@@ -13,6 +13,7 @@ import {tiktokScanPageBudget} from './tiktok-scan-budget.js';
 import {snapshotWithRawFallback} from './snapshot-recovery.js';
 import {reconcileSnapshotWarnings,publicSnapshotWarningDiagnosis} from './snapshot-warning-reconcile.js';
 import {runYouTubeWindsorExtrasSync,overlayYouTubeWindsorExtras,youtubeWindsorExtrasStatus} from './youtube-windsor-extras.js';
+import {guardWindsorFallback,inspectDirectContinuity} from './source-continuity.js';
 /* BACK2U Cloudflare Worker - private creator dashboard.
    Independent of Netlify. Do not publish API keys or creator analytics in static assets.
    The Cloudflare D1 binding DB must contain the back2u_store(key,value,updated_at) table.
@@ -937,10 +938,12 @@ async function route(req,env,ctx){
    // Missing Instagram/YouTube extras are repaired independently after the
    // HTTP response. Each importer enforces its own per-source throttle and
    // version gate; the page must never wait for an external Windsor request.
-   ctx.waitUntil(runInstagramWindsorDailySync(env,{get,put})
-    .catch(e=>console.warn('Owner-open Instagram extras recovery failed:',clamp(e?.message))));
-   ctx.waitUntil(runYouTubeWindsorExtrasSync(env,{get,put})
-    .catch(e=>console.warn('Owner-open YouTube extras recovery failed:',clamp(e?.message))));
+   const guard=(source,task)=>guardWindsorFallback(source,{get:k=>get(env,k),run:task,
+    tiktokOnly:env.BACK2U_WINDSOR_TIKTOK_ONLY==='true'});
+   ctx.waitUntil(guard('instagramDays',()=>runInstagramWindsorDailySync(env,{get,put}))
+    .catch(e=>console.warn('Owner-open Instagram fallback unavailable:',clamp(e?.message))));
+   ctx.waitUntil(guard('youtubeExtras',()=>runYouTubeWindsorExtrasSync(env,{get,put}))
+    .catch(e=>console.warn('Owner-open YouTube fallback unavailable:',clamp(e?.message))));
   }
   // Optional overlays must never turn an otherwise healthy video and
   // daily history into a blank app if one D1 key is temporarily unavailable.
@@ -978,6 +981,12 @@ async function route(req,env,ctx){
   ]);
   return json({schema:1,windsorConfigured:instagramFollowers.configured,
    instagramFollowers,instagramDays,instagramMedia,tiktok,youtubeExtras});
+ }
+ if(path==='/api/source-continuity'){
+  if(req.method!=='GET')return json({error:'GET only'},405);
+  const audit=await inspectDirectContinuity(k=>get(env,k));
+  return json({...audit,windsorMode:env.BACK2U_WINDSOR_TIKTOK_ONLY==='true'?'tiktok_only':'hybrid',
+   tiktokDisplayConfigured:!!(await get(env,'tt_oauth'))});
  }
  if(path==='/api/direct-parity') {
   if(req.method!=='GET')return json({error:'GET only'},405);
@@ -1091,14 +1100,25 @@ export default {
   const guarded=(label,job)=>job.then(r=>{
    if(r?.status==='error')console.warn(label+' sync failed:',clamp(r.error));
   }).catch(e=>console.error(label+' sync unavailable:',clamp(e?.message)));
+  const sourceFallback=(source,run)=>guardWindsorFallback(source,{get:k=>get(env,k),run,
+   tiktokOnly:env.BACK2U_WINDSOR_TIKTOK_ONLY==='true'});
   const runExtras=()=>{
-   ctx.waitUntil(guarded('Instagram day',runInstagramWindsorDailySync(env,{get,put})));
-   ctx.waitUntil(guarded('YouTube extras',runYouTubeWindsorExtrasSync(env,{get,put})));
+   ctx.waitUntil(guarded('Instagram day',sourceFallback('instagramDays',
+    ()=>runInstagramWindsorDailySync(env,{get,put}))));
+   ctx.waitUntil(guarded('YouTube extras',sourceFallback('youtubeExtras',
+    ()=>runYouTubeWindsorExtrasSync(env,{get,put}))));
   };
   const runMediaAndAudience=()=>{
-   ctx.waitUntil(guarded('Instagram media',runInstagramWindsorMediaSync(env,{get,put})));
-   ctx.waitUntil(guarded('Audience',runAudienceAutoSync(env,{get,put,
-    tiktokOnly:env.BACK2U_WINDSOR_TIKTOK_ONLY==='true'})));
+   ctx.waitUntil(guarded('Instagram media',sourceFallback('instagramMedia',
+    ()=>runInstagramWindsorMediaSync(env,{get,put}))));
+   ctx.waitUntil(guarded('Audience',inspectDirectContinuity(k=>get(env,k))
+    .then(status=>{
+     const onlyTikTok=status.sources.audience.ready||env.BACK2U_WINDSOR_TIKTOK_ONLY==='true';
+     if(onlyTikTok&&!status.sources.audience.ready)
+      return {status:'blocked',reason:'preserved_audience_or_direct_coverage_missing'};
+     return runAudienceAutoSync(env,{get,put,tiktokOnly:onlyTikTok});
+    }).catch(()=>runAudienceAutoSync(env,{get,put,
+     tiktokOnly:env.BACK2U_WINDSOR_TIKTOK_ONLY==='true'}))));
   };
   // Write only operational status into a separate key; originals stay intact.
   // A missed trigger can now be distinguished from an upstream data error.
@@ -1112,7 +1132,8 @@ export default {
    runExtras();
   }else if(phase==='tiktok-profile-instagram-followers'){
    ctx.waitUntil(ttSync(env).catch(e=>console.error('TikTok Display sync:',clamp(e?.message))));
-   ctx.waitUntil(guarded('Instagram followers',runInstagramWindsorFollowersSync(env,{get,put})));
+   ctx.waitUntil(guarded('Instagram followers',sourceFallback('instagramFollowers',
+    ()=>runInstagramWindsorFollowersSync(env,{get,put}))));
    if(legacy30)runMediaAndAudience();
   }else if(phase==='instagram-media-audience'){
    runMediaAndAudience();
