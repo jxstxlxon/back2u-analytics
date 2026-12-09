@@ -13,12 +13,15 @@ const B2U_OFFICIAL_PHASES=[
  [['instagram_media','back2uInstagramMediaDirect']]
 ];
 function back2uOfficialPhaseRun(){
+ return b2uOfficialPhaseRun_(null);
+}
+function b2uOfficialPhaseRun_(requestedPhase){
  const lock=LockService.getScriptLock();
  if(!lock.tryLock(1000))throw Error('BACK2U Official API pipeline already running');
  try{
   const props=PropertiesService.getScriptProperties();
   const stamp=new Date(),hour=Number(Utilities.formatDate(stamp,'UTC','H'));
-  const phase=Math.floor(hour/4);
+  const phase=requestedPhase===null?Math.floor(hour/4):requestedPhase;
   const old=JSON.parse(props.getProperty(B2U_OFFICIAL_KEY)||'{}');
   const next={schema:1,phase,updatedAt:stamp.toISOString(),
    successes:[],failed:[],previousSuccessAt:old.lastSuccessAt||null};
@@ -45,8 +48,9 @@ function back2uOfficialPhaseRun(){
  }finally{lock.releaseLock();}
 }
 function back2uInstallOfficialPipeline(){
- // Test current phase before creating exactly one periodic trigger.
- const report=back2uOfficialPhaseRun();
+ // Validate the installed YouTube sources independently of the current UTC hour.
+ // Instagram failures remain visible in their scheduled phases; Windsor stays on.
+ const report=b2uOfficialPhaseRun_(0);
  if(!report.successes.length)throw Error('Official API source is not operational');
  const name='back2uOfficialPhaseRun';
  if(!ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()===name))
